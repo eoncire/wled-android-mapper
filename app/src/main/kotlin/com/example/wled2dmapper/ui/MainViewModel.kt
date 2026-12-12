@@ -20,6 +20,7 @@ import com.example.wled2dmapper.model.LedScanTarget
 import com.example.wled2dmapper.model.RoiRect
 import com.example.wled2dmapper.model.ScanLedColor
 import com.example.wled2dmapper.model.ScanMeta
+import com.example.wled2dmapper.model.ScanMode
 import com.example.wled2dmapper.model.ScanProtocol
 import com.example.wled2dmapper.model.ScanRecord
 import com.example.wled2dmapper.model.ScanScope
@@ -30,6 +31,7 @@ import com.example.wled2dmapper.network.WledClient
 import com.example.wled2dmapper.network.WledDiscoveryManager
 import com.example.wled2dmapper.vision.LedDetector
 import com.example.wled2dmapper.vision.LedMapper
+import com.example.wled2dmapper.vision.ParallelCodedScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -101,6 +103,7 @@ data class MapperUiState(
     val threshold: Float = 35f,
     val settleMs: Int = 200,
     val brightness: Int = 220,
+    val scanMode: ScanMode = ScanMode.SEQUENTIAL,
     val protocol: ScanProtocol = ScanProtocol.HTTP,
     val scanColor: ScanLedColor = ScanLedColor.WHITE,
     val periodicDarkRefresh: Boolean = true,
@@ -511,6 +514,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setScanMode(mode: ScanMode) {
+        _uiState.update { st ->
+            if (mode == ScanMode.FAST_PARALLEL && st.protocol != ScanProtocol.DDP) {
+                st.copy(
+                    scanMode = mode,
+                    protocol = ScanProtocol.DDP,
+                    settleMs = if (st.settleMs > 150) 110 else st.settleMs,
+                )
+            } else {
+                st.copy(scanMode = mode)
+            }
+        }
+        if (mode == ScanMode.FAST_PARALLEL) {
+            emitToast("Fast Parallel enabled (switched to DDP UDP for fast multi-LED frames).")
+        }
+    }
+
     private suspend fun ensureOriginalBackup(host: String, deviceIdHint: String?): Boolean {
         return try {
             val status = wledClient.getDeviceStatus(host, timeoutMs = 4000L)
@@ -823,40 +843,200 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // 2. Capture initial averaged dark baseline frame
-                _uiState.update {
-                    it.copy(
-                        scanStateBadge = "DARK BASELINE",
-                        progressLabel = "Capturing 4-frame averaged dark baseline…",
-                    )
-                }
-                var darkFrame = cameraController.captureAveragedYFrame(frameCount = 4, spacingMs = 35L)
+                val useFastParallel = !isRescan && _uiState.value.scanMode == ScanMode.FAST_PARALLEL
                 val startTimeMs = System.currentTimeMillis()
-                var doneInPass = 0
 
-                // 3. Sequential 1-LED-at-a-time scan loop
-                for (i in targets.indices) {
-                    while (_uiState.value.isPaused && !abortScanRequested) {
-                        _uiState.update { it.copy(scanStateBadge = "PAUSED") }
-                        delay(120L)
-                    }
-                    if (abortScanRequested) break
+                if (useFastParallel) {
+                    // 2B. Fast Parallel (Coded 4-Batch Differential Bit-Planes + Parity)
+                    val plan = ParallelCodedScanner.buildPlan(targets)
+                    var framesDone = 0
+                    val totalFrames = max(1, plan.totalFrames)
 
-                    val live = _uiState.value
-                    val threshold = live.threshold
-                    val settleMs = live.settleMs.toLong()
-                    val liveBri = live.brightness
-                    val colorRgb = live.scanColor.rgb
-                    val periodicDark = live.periodicDarkRefresh
+                    for (batch in plan.batches) {
+                        if (abortScanRequested) break
+                        val capturedPairs = mutableListOf<Pair<FloatArray, FloatArray>>()
+                        var frameWidth = 0
+                        var frameHeight = 0
 
-                    // Periodic dark-frame refresh every 30 LEDs
-                    if (periodicDark && i > 0 && i % 30 == 0) {
+                        for (pair in batch.pairs) {
+                            while (_uiState.value.isPaused && !abortScanRequested) {
+                                _uiState.update { it.copy(scanStateBadge = "PAUSED") }
+                                delay(120L)
+                            }
+                            if (abortScanRequested) break
+
+                            val live = _uiState.value
+                            val settleMs = live.settleMs.toLong()
+                            val liveBri = live.brightness
+                            val colorRgb = live.scanColor.rgb
+                            val planeLabel = if (pair.isParity) "Parity" else "Bit ${pair.bitIndex + 1}/${batch.indexBits}"
+
+                            // Positive half of bit-plane
+                            val posNum = framesDone + 1
+                            _uiState.update {
+                                it.copy(
+                                    scanStateBadge = "BATCH ${batch.batchIndex + 1}/${batch.totalBatches} · $posNum/$totalFrames",
+                                    progressLabel = "Batch ${batch.batchIndex + 1}/${batch.totalBatches} · $planeLabel (+) · ${pair.positiveTargets.size} LEDs",
+                                    currentScanPhysicalIdx = null,
+                                )
+                            }
+                            wledClient.illuminateLeds(
+                                host = dev.host,
+                                protocol = protocol,
+                                segmentId = scope.segmentId,
+                                scanAll = scope.scanAll,
+                                segLen = scope.segLen,
+                                totalLeds = scope.totalLeds,
+                                brightness = liveBri,
+                                leds = pair.positiveTargets.map { t -> LedCommandEntry(t.relIdx, t.physicalIndex, colorRgb) },
+                            )
+                            delay(settleMs)
+                            if (abortScanRequested) break
+                            val posFrame = cameraController.captureAveragedYFrame(frameCount = 2, spacingMs = 25L)
+                            framesDone += 1
+                            frameWidth = posFrame.width
+                            frameHeight = posFrame.height
+
+                            val pctPos = min(99, ((framesDone.toFloat() / totalFrames) * 100f).roundToInt())
+                            val etaPos = if (framesDone > 1) {
+                                val elapsedSec = (System.currentTimeMillis() - startTimeMs) / 1000.0
+                                formatDuration((totalFrames - framesDone) / (framesDone / max(0.1, elapsedSec)))
+                            } else "…"
+                            _uiState.update { it.copy(progressPercent = pctPos, etaText = etaPos) }
+
+                            // Negative (complement) half of bit-plane
+                            while (_uiState.value.isPaused && !abortScanRequested) {
+                                _uiState.update { it.copy(scanStateBadge = "PAUSED") }
+                                delay(120L)
+                            }
+                            if (abortScanRequested) break
+
+                            val negNum = framesDone + 1
+                            _uiState.update {
+                                it.copy(
+                                    scanStateBadge = "BATCH ${batch.batchIndex + 1}/${batch.totalBatches} · $negNum/$totalFrames",
+                                    progressLabel = "Batch ${batch.batchIndex + 1}/${batch.totalBatches} · $planeLabel (−) · ${pair.negativeTargets.size} LEDs",
+                                )
+                            }
+                            wledClient.illuminateLeds(
+                                host = dev.host,
+                                protocol = protocol,
+                                segmentId = scope.segmentId,
+                                scanAll = scope.scanAll,
+                                segLen = scope.segLen,
+                                totalLeds = scope.totalLeds,
+                                brightness = liveBri,
+                                leds = pair.negativeTargets.map { t -> LedCommandEntry(t.relIdx, t.physicalIndex, colorRgb) },
+                            )
+                            delay(settleMs)
+                            if (abortScanRequested) break
+                            val negFrame = cameraController.captureAveragedYFrame(frameCount = 2, spacingMs = 25L)
+                            framesDone += 1
+
+                            capturedPairs += (posFrame.map to negFrame.map)
+
+                            val pctNeg = min(99, ((framesDone.toFloat() / totalFrames) * 100f).roundToInt())
+                            val etaNeg = if (framesDone > 1) {
+                                val elapsedSec = (System.currentTimeMillis() - startTimeMs) / 1000.0
+                                formatDuration((totalFrames - framesDone) / (framesDone / max(0.1, elapsedSec)))
+                            } else "…"
+                            _uiState.update { it.copy(progressPercent = pctNeg, etaText = etaNeg) }
+                        }
+
+                        if (abortScanRequested || capturedPairs.size != batch.pairs.size) break
+
+                        // Decode this batch immediately so found LEDs pop onto the live overlay!
                         _uiState.update {
                             it.copy(
-                                scanStateBadge = "REFRESHING BASELINE",
-                                progressLabel = "Refreshing dark baseline (ambient drift compensation)…",
+                                scanStateBadge = "DECODING BATCH ${batch.batchIndex + 1}/${batch.totalBatches}",
+                                progressLabel = "Decoding ${batch.targets.size} LEDs in batch ${batch.batchIndex + 1}…",
                             )
                         }
+                        val batchRecords = withContext(Dispatchers.Default) {
+                            ParallelCodedScanner.decodeBatch(
+                                batch = batch,
+                                pairFrames = capturedPairs,
+                                width = frameWidth,
+                                height = frameHeight,
+                                threshold = _uiState.value.threshold,
+                                roi = _uiState.value.roi,
+                            )
+                        }
+                        val bestDelta = batchRecords.maxOfOrNull { it.peakDelta }
+                        _uiState.update { cur ->
+                            val mutable = cur.scanResults.toMutableList()
+                            for (record in batchRecords) {
+                                val idx = mutable.indexOfFirst { it.physicalIndex == record.physicalIndex }
+                                if (idx >= 0) mutable[idx] = record else mutable.add(record)
+                            }
+                            cur.copy(
+                                scanResults = mutable,
+                                lastPeakDelta = bestDelta ?: cur.lastPeakDelta,
+                            )
+                        }
+                    }
+                } else {
+                    // 2A. Sequential 1-LED-at-a-time scan (default & Re-scan Unfound Only)
+                    _uiState.update {
+                        it.copy(
+                            scanStateBadge = "DARK BASELINE",
+                            progressLabel = "Capturing 4-frame averaged dark baseline…",
+                        )
+                    }
+                    var darkFrame = cameraController.captureAveragedYFrame(frameCount = 4, spacingMs = 35L)
+                    var doneInPass = 0
+
+                    for (i in targets.indices) {
+                        while (_uiState.value.isPaused && !abortScanRequested) {
+                            _uiState.update { it.copy(scanStateBadge = "PAUSED") }
+                            delay(120L)
+                        }
+                        if (abortScanRequested) break
+
+                        val live = _uiState.value
+                        val threshold = live.threshold
+                        val settleMs = live.settleMs.toLong()
+                        val liveBri = live.brightness
+                        val colorRgb = live.scanColor.rgb
+                        val periodicDark = live.periodicDarkRefresh
+
+                        // Periodic dark-frame refresh every 30 LEDs
+                        if (periodicDark && i > 0 && i % 30 == 0) {
+                            _uiState.update {
+                                it.copy(
+                                    scanStateBadge = "REFRESHING BASELINE",
+                                    progressLabel = "Refreshing dark baseline (ambient drift compensation)…",
+                                )
+                            }
+                            wledClient.illuminateLeds(
+                                host = dev.host,
+                                protocol = protocol,
+                                segmentId = scope.segmentId,
+                                scanAll = scope.scanAll,
+                                segLen = scope.segLen,
+                                totalLeds = scope.totalLeds,
+                                brightness = liveBri,
+                                leds = emptyList(),
+                            )
+                            delay(max(220L, settleMs))
+                            darkFrame = cameraController.captureAveragedYFrame(frameCount = 3, spacingMs = 30L)
+                        }
+
+                        val target = targets[i]
+                        val badge = "SCANNING ${i + 1} / ${targets.size}"
+                        val prog = if (isRescan) {
+                            "Re-scanning unfound LED #${target.physicalIndex} (${i + 1} of ${targets.size})"
+                        } else {
+                            "Scanning LED #${target.physicalIndex} (${i + 1} of ${targets.size})"
+                        }
+                        _uiState.update {
+                            it.copy(
+                                scanStateBadge = badge,
+                                progressLabel = prog,
+                                currentScanPhysicalIdx = target.physicalIndex,
+                            )
+                        }
+
                         wledClient.illuminateLeds(
                             host = dev.host,
                             protocol = protocol,
@@ -865,90 +1045,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             segLen = scope.segLen,
                             totalLeds = scope.totalLeds,
                             brightness = liveBri,
-                            leds = emptyList(),
+                            leds = listOf(LedCommandEntry(target.relIdx, target.physicalIndex, colorRgb)),
                         )
-                        delay(max(220L, settleMs))
-                        darkFrame = cameraController.captureAveragedYFrame(frameCount = 3, spacingMs = 30L)
-                    }
 
-                    val target = targets[i]
-                    val badge = "SCANNING ${i + 1} / ${targets.size}"
-                    val prog = if (isRescan) {
-                        "Re-scanning unfound LED #${target.physicalIndex} (${i + 1} of ${targets.size})"
-                    } else {
-                        "Scanning LED #${target.physicalIndex} (${i + 1} of ${targets.size})"
-                    }
-                    _uiState.update {
-                        it.copy(
-                            scanStateBadge = badge,
-                            progressLabel = prog,
-                            currentScanPhysicalIdx = target.physicalIndex,
+                        delay(settleMs)
+                        if (abortScanRequested) break
+
+                        val litFrame = cameraController.captureAveragedYFrame(frameCount = 2, spacingMs = 25L)
+                        val det = withContext(Dispatchers.Default) {
+                            LedDetector.detectLedInFrame(
+                                litMap = litFrame.map,
+                                darkMap = darkFrame.map,
+                                width = litFrame.width,
+                                height = litFrame.height,
+                                threshold = threshold,
+                                roi = _uiState.value.roi,
+                            )
+                        }
+
+                        val record = ScanRecord(
+                            physicalIndex = target.physicalIndex,
+                            relIdx = target.relIdx,
+                            found = det.found,
+                            x = det.x,
+                            y = det.y,
+                            peakDelta = det.peakDelta,
+                            snr = det.snr,
+                            noiseFloor = det.noiseFloor,
+                            blobPixels = det.blobPixels,
                         )
-                    }
 
-                    wledClient.illuminateLeds(
-                        host = dev.host,
-                        protocol = protocol,
-                        segmentId = scope.segmentId,
-                        scanAll = scope.scanAll,
-                        segLen = scope.segLen,
-                        totalLeds = scope.totalLeds,
-                        brightness = liveBri,
-                        leds = listOf(LedCommandEntry(target.relIdx, target.physicalIndex, colorRgb)),
-                    )
+                        doneInPass += 1
+                        val pct = min(100, ((doneInPass.toFloat() / targets.size) * 100f).roundToInt())
+                        val eta = if (doneInPass > 1) {
+                            val elapsedSec = (System.currentTimeMillis() - startTimeMs) / 1000.0
+                            val rate = doneInPass / max(0.1, elapsedSec)
+                            formatDuration((targets.size - doneInPass) / rate)
+                        } else {
+                            "…"
+                        }
 
-                    delay(settleMs)
-                    if (abortScanRequested) break
-
-                    val litFrame = cameraController.captureAveragedYFrame(frameCount = 2, spacingMs = 25L)
-                    val det = withContext(Dispatchers.Default) {
-                        LedDetector.detectLedInFrame(
-                            litMap = litFrame.map,
-                            darkMap = darkFrame.map,
-                            width = litFrame.width,
-                            height = litFrame.height,
-                            threshold = threshold,
-                            roi = _uiState.value.roi,
-                        )
-                    }
-
-                    val record = ScanRecord(
-                        physicalIndex = target.physicalIndex,
-                        relIdx = target.relIdx,
-                        found = det.found,
-                        x = det.x,
-                        y = det.y,
-                        peakDelta = det.peakDelta,
-                        snr = det.snr,
-                        noiseFloor = det.noiseFloor,
-                        blobPixels = det.blobPixels,
-                    )
-
-                    doneInPass += 1
-                    val pct = min(100, ((doneInPass.toFloat() / targets.size) * 100f).roundToInt())
-                    val eta = if (doneInPass > 1) {
-                        val elapsedSec = (System.currentTimeMillis() - startTimeMs) / 1000.0
-                        val rate = doneInPass / max(0.1, elapsedSec)
-                        formatDuration((targets.size - doneInPass) / rate)
-                    } else {
-                        "…"
-                    }
-
-                    _uiState.update { cur ->
-                        val mutable = cur.scanResults.toMutableList()
-                        val idx = mutable.indexOfFirst { it.physicalIndex == record.physicalIndex }
-                        if (idx >= 0) mutable[idx] = record else mutable.add(record)
-                        cur.copy(
-                            scanResults = mutable,
-                            progressPercent = pct,
-                            etaText = eta,
-                            lastPeakDelta = det.peakDelta,
-                            activeMarker = if (det.found && det.x != null && det.y != null) {
-                                ActiveMarker(det.x, det.y, true, "#${target.physicalIndex}")
-                            } else {
-                                null
-                            },
-                        )
+                        _uiState.update { cur ->
+                            val mutable = cur.scanResults.toMutableList()
+                            val idx = mutable.indexOfFirst { it.physicalIndex == record.physicalIndex }
+                            if (idx >= 0) mutable[idx] = record else mutable.add(record)
+                            cur.copy(
+                                scanResults = mutable,
+                                progressPercent = pct,
+                                etaText = eta,
+                                lastPeakDelta = det.peakDelta,
+                                activeMarker = if (det.found && det.x != null && det.y != null) {
+                                    ActiveMarker(det.x, det.y, true, "#${target.physicalIndex}")
+                                } else {
+                                    null
+                                },
+                            )
+                        }
                     }
                 }
 

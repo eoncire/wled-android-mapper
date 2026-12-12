@@ -86,6 +86,11 @@ enum class ScanProtocol(val wireValue: String, val displayName: String) {
     DDP("ddp", "DDP Fast UDP (4048)"),
 }
 
+enum class ScanMode(val displayName: String, val shortHint: String) {
+    SEQUENTIAL("Sequential (1-by-1)", "Highest isolation · 1 LED per frame"),
+    FAST_PARALLEL("Fast Parallel (Coded)", "ChaosDisplay-inspired 4-batch coded scan · O(log N) frames"),
+}
+
 enum class ScanLedColor(val label: String, val rgb: List<Int>) {
     WHITE("Pure White", listOf(255, 255, 255)),
     GREEN("Bright Green", listOf(0, 255, 0)),

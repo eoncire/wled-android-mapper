@@ -193,6 +193,7 @@ fun WledMapperApp(
                     onThresholdChange = viewModel::setThreshold,
                     onSettleChange = viewModel::setSettleMs,
                     onBrightnessChange = viewModel::setBrightness,
+                    onScanModeChange = viewModel::setScanMode,
                     onProtocolChange = viewModel::setProtocol,
                     onScanColorChange = viewModel::setScanColor,
                     onPeriodicDarkChange = viewModel::setPeriodicDarkRefresh,

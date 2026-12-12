@@ -102,10 +102,12 @@ import com.example.wled2dmapper.model.ActiveMarker
 import com.example.wled2dmapper.model.HeatmapOverlay
 import com.example.wled2dmapper.model.RoiRect
 import com.example.wled2dmapper.model.ScanLedColor
+import com.example.wled2dmapper.model.ScanMode
 import com.example.wled2dmapper.model.ScanProtocol
 import com.example.wled2dmapper.model.ScanRecord
 import com.example.wled2dmapper.model.ScanScope
 import com.example.wled2dmapper.ui.MapperUiState
+import com.example.wled2dmapper.vision.ParallelCodedScanner
 import com.example.wled2dmapper.ui.theme.AmberContainer
 import com.example.wled2dmapper.ui.theme.AmberWarn
 import com.example.wled2dmapper.ui.theme.EmeraldContainer
@@ -142,6 +144,7 @@ fun ScannerScreen(
     onThresholdChange: (Float) -> Unit,
     onSettleChange: (Int) -> Unit,
     onBrightnessChange: (Int) -> Unit,
+    onScanModeChange: (ScanMode) -> Unit,
     onProtocolChange: (ScanProtocol) -> Unit,
     onScanColorChange: (ScanLedColor) -> Unit,
     onPeriodicDarkChange: (Boolean) -> Unit,
@@ -497,10 +500,10 @@ fun ScannerScreen(
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (!state.rescanQueue.isNullOrEmpty()) {
-                                    "Re-scan ${state.rescanQueue.size} Unfound"
-                                } else {
-                                    "Start Scan"
+                                text = when {
+                                    !state.rescanQueue.isNullOrEmpty() -> "Re-scan ${state.rescanQueue.size} Unfound (1-by-1)"
+                                    state.scanMode == ScanMode.FAST_PARALLEL -> "Start Fast Parallel Scan"
+                                    else -> "Start Scan"
                                 },
                                 fontWeight = FontWeight.Bold,
                             )
@@ -776,8 +779,50 @@ fun ScannerScreen(
         item {
             SectionCard(
                 title = "Scan Parameters",
-                subtitle = "Tunable live during scanning",
+                subtitle = "Choose Sequential (1-by-1) or Fast Parallel (Coded) scan mode",
             ) {
+                // Scan Mode selector
+                Text("Scan Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ScanMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.scanMode == mode,
+                            onClick = { if (!state.isScanning) onScanModeChange(mode) },
+                            label = { Text(mode.displayName) },
+                            enabled = !state.isScanning,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                val scopeCount = scope?.segLen ?: 0
+                val modeDetailText = if (state.scanMode == ScanMode.FAST_PARALLEL) {
+                    val estFrames = ParallelCodedScanner.estimateFrameCount(scopeCount)
+                    val speedup = if (scopeCount > 0 && estFrames > 0) {
+                        val ratio = scopeCount.toFloat() / estFrames.toFloat()
+                        " (~%.1fx fewer frames)".format(ratio)
+                    } else ""
+                    val countPart = if (scopeCount > 0) "$estFrames frames for $scopeCount LEDs$speedup. " else ""
+                    "${countPart}4-batch coded differential bit-planes + parity (inspired by ChaosDisplay). Best over DDP; Re-scan Unfound automatically uses 1-by-1."
+                } else {
+                    val countPart = if (scopeCount > 0) "$scopeCount frames for $scopeCount LEDs. " else ""
+                    "${countPart}Flashes 1 LED at a time for maximum isolation and zero optical crosstalk."
+                }
+                Surface(
+                    color = SlateSurfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (state.scanMode == ScanMode.FAST_PARALLEL) SkyAccent.copy(alpha = 0.45f) else SlateBorder),
+                ) {
+                    Text(
+                        text = modeDetailText,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
                 // Protocol selector
                 Text("Protocol", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
