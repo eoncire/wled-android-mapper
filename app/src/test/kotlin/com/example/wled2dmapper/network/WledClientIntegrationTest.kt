@@ -323,4 +323,77 @@ class WledClientIntegrationTest {
         assertTrue("def should be restored", cfgPost.containsKey("def"))
         assertEquals(170, cfgPost["hw"]!!.jsonObject["led"]!!.jsonObject["total"]!!.jsonPrimitive.content.toInt())
     }
+
+    @Test
+    fun supportsWled16FileDeleteAnd2DSegmentTotalLength() = runTest {
+        val wled16Fs = ConcurrentHashMap<String, String>()
+        wled16Fs["/ledmap.json"] = """{"n":"Tree","width":8,"height":24,"map":[0,1]}"""
+        var wled16Is2d = true
+
+        val srv16 = MockWebServer()
+        srv16.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path ?: ""
+                val method = request.method ?: "GET"
+
+                if (method == "GET" && path == "/json") {
+                    val matrixPart = if (wled16Is2d || wled16Fs.containsKey("/ledmap.json")) ""","matrix":{"w":8,"h":24}""" else ""
+                    val segJson = if (wled16Is2d || wled16Fs.containsKey("/ledmap.json")) {
+                        """{"id":0,"start":0,"stop":8,"startY":0,"stopY":24,"len":8,"on":true,"sel":true}"""
+                    } else {
+                        """{"id":0,"start":0,"stop":116,"startY":0,"stopY":1,"len":116,"on":true,"sel":true}"""
+                    }
+                    val ledCount = if (wled16Is2d || wled16Fs.containsKey("/ledmap.json")) 192 else 116
+                    return MockResponse().setResponseCode(200).setBody(
+                        """{"state":{"on":true,"bri":220,"mainseg":0,"ledmap":0,"seg":[$segJson]},"info":{"ver":"16.0.1","name":"WLED-Gledopto","ip":"127.0.0.1","mac":"a4f00f5686ac","arch":"esp32","leds":{"count":$ledCount$matrixPart}}}""",
+                    )
+                }
+                if (method == "GET" && path == "/json/cfg") {
+                    return MockResponse().setResponseCode(200).setBody(
+                        """{"hw":{"led":{"total":116,"matrix":{"mpc":0,"panels":[]}}}}""",
+                    )
+                }
+                if (method == "GET" && (path == "/edit?list=/" || path == "/edit?func=list&path=/")) {
+                    val items = wled16Fs.keys.map { """{"name":"${it.removePrefix("/")}","type":"file","size":100}""" }
+                    return MockResponse().setResponseCode(200).setBody("[${items.joinToString(",")}]")
+                }
+                if (method == "GET" && path.startsWith("/edit?func=delete&path=")) {
+                    val target = URLDecoder.decode(path.substringAfter("path="), "UTF-8")
+                    wled16Fs.remove(target)
+                    return MockResponse().setResponseCode(200).setBody("OK")
+                }
+                if (method == "GET" && wled16Fs.containsKey(path)) {
+                    return MockResponse().setResponseCode(200).setBody(wled16Fs[path]!!)
+                }
+                if (method == "POST" && path == "/settings/2D") {
+                    val body = request.body.readUtf8()
+                    wled16Is2d = body.contains("SOMP=1")
+                    return MockResponse().setResponseCode(200).setBody("Saved!")
+                }
+                if (method == "POST" && path == "/json/state") {
+                    return MockResponse().setResponseCode(200).setBody("""{"success":true}""")
+                }
+                return MockResponse().setResponseCode(404).setBody("Not Found")
+            }
+        }
+        srv16.start()
+        try {
+            val host16 = "${srv16.hostName}:${srv16.port}"
+            // 1. Verify 2D segment with len=8 (X-width) computes full 8*24=192 LEDs!
+            val before = client.getDeviceStatus(host16)
+            assertTrue(before.is2d)
+            assertEquals(192, before.segments[0].len)
+
+            // 2. Reset to 1D must delete /ledmap.json via GET /edit?func=delete&path=... and verify 1D!
+            val res = client.resetToNormal1D(host16, deleteAllLedMaps = true, reboot = false)
+            assertTrue(res.ok)
+            assertTrue(res.verified1D)
+            assertEquals(listOf("ledmap.json"), res.deletedMaps)
+            assertTrue(res.remainingMaps.isEmpty())
+            assertEquals(116, res.status?.ledCount)
+            assertFalse(res.status!!.is2d)
+        } finally {
+            srv16.shutdown()
+        }
+    }
 }

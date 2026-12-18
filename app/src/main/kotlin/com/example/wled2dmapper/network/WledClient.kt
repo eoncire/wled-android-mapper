@@ -217,9 +217,11 @@ class WledClient(
             val stopY = s["stopY"]?.jsonPrimitive?.intOrNull ?: 0
             val segIs2d = stopY > startY && stopY > 1
             val explicitLen = s["len"]?.jsonPrimitive?.intOrNull
+            // On WLED 0.15/0.16, 2D segments report `len = stop - start` (X-width only),
+            // so always compute width * height when the segment is 2D.
             val len = when {
-                explicitLen != null && explicitLen > 0 -> explicitLen
                 segIs2d -> (stop - start) * (stopY - startY)
+                explicitLen != null && explicitLen > 0 -> explicitLen
                 else -> max(0, stop - start)
             }
             WledSegment(
@@ -287,20 +289,24 @@ class WledClient(
 
     suspend fun listLedMaps(host: String): List<String> {
         val norm = normalizeHost(host)
-        return try {
-            val elem = fetchJsonElement(norm.clean, "/edit?list=/", timeoutMs = 4000L)
-            val arr = elem as? JsonArray ?: return emptyList()
-            arr.mapNotNull { item ->
-                val rawName = when (item) {
-                    is JsonPrimitive -> item.content
-                    is JsonObject -> item["name"]?.jsonPrimitive?.content
-                    else -> null
-                }
-                rawName?.takeIf { LEDMAP_FILE_REGEX.matches(it) }?.removePrefix("/")
-            }.sorted()
-        } catch (_: Exception) {
-            emptyList()
+        val endpoints = listOf("/edit?list=/", "/edit?func=list&path=/")
+        for (ep in endpoints) {
+            try {
+                val elem = fetchJsonElement(norm.clean, ep, timeoutMs = 4000L)
+                val arr = elem as? JsonArray ?: continue
+                return arr.mapNotNull { item ->
+                    val rawName = when (item) {
+                        is JsonPrimitive -> item.content
+                        is JsonObject -> item["name"]?.jsonPrimitive?.content
+                        else -> null
+                    }
+                    rawName?.takeIf { LEDMAP_FILE_REGEX.matches(it) }?.removePrefix("/")
+                }.sorted()
+            } catch (_: Exception) {
+                // Try fallback endpoint
+            }
         }
+        return emptyList()
     }
 
     /**
@@ -386,54 +392,103 @@ class WledClient(
     }
 
     /**
-     * Deletes a file from WLED LittleFS/SPIFFS via DELETE /edit (multipart path, fallback query string).
+     * Checks whether a file still exists on WLED flash by attempting a lightweight GET.
+     */
+    private suspend fun fileExistsOnWled(host: String, cleanName: String): Boolean = withContext(Dispatchers.IO) {
+        val norm = normalizeHost(host)
+        try {
+            val req = Request.Builder().url("${norm.baseUrl}/$cleanName").get().build()
+            clientWithTimeout(3000L).newCall(req).execute().use { res ->
+                res.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Deletes a file from WLED LittleFS/SPIFFS across all firmware generations:
+     *  - WLED 0.16+: GET /edit?func=delete&path=/ledmap.json (new WLED File Editor)
+     *  - WLED 0.14/0.15: DELETE /edit with multipart path=/ledmap.json
+     *  - Legacy fallback: DELETE /edit?path=/ledmap.json
+     * Verifies the file is actually gone after each attempt because some WLED builds
+     * return HTTP 200 HTML even when an unsupported delete verb was ignored.
      */
     suspend fun deleteFileFromWled(host: String, remoteFilename: String): Boolean = withContext(Dispatchers.IO) {
         val norm = normalizeHost(host)
         val cleanName = remoteFilename.trimStart('/')
         require(cleanName.isNotEmpty()) { "Filename is required" }
         val remotePath = "/$cleanName"
+        val encodedPath = URLEncoder.encode(remotePath, "UTF-8")
 
-        val multipart = buildMultipartBody(
-            listOf(
-                MultipartField(name = "path", value = remotePath.toByteArray(StandardCharsets.UTF_8)),
-            ),
-        )
         val client = clientWithTimeout(6000L)
         var deleted = false
         var lastErr: Exception? = null
 
-        // Attempt 1: DELETE /edit with multipart path
+        // Attempt 1: WLED 0.16+ File Editor endpoint (GET /edit?func=delete&path=/ledmap.json)
         try {
-            val body = multipart.body.toRequestBody(multipart.contentType.toMediaType())
             val req = Request.Builder()
-                .url("${norm.baseUrl}/edit")
-                .header("Content-Length", multipart.contentLength.toString())
-                .delete(body)
+                .url("${norm.baseUrl}/edit?func=delete&path=$encodedPath")
+                .get()
                 .build()
             client.newCall(req).execute().use { res ->
-                if (res.isSuccessful) deleted = true
-                else lastErr = IOException("DELETE /edit HTTP ${res.code}")
+                if (res.isSuccessful && !fileExistsOnWled(host, cleanName)) {
+                    deleted = true
+                } else if (!res.isSuccessful) {
+                    lastErr = IOException("GET /edit?func=delete HTTP ${res.code}")
+                }
             }
         } catch (e: Exception) {
             lastErr = e
         }
 
-        // Attempt 2: DELETE /edit?path=/ledmap.json
+        // Attempt 2: WLED 0.14/0.15 SPIFFSEditor (DELETE /edit with multipart path)
         if (!deleted) {
             try {
-                val encodedPath = URLEncoder.encode(remotePath, "UTF-8")
+                val multipart = buildMultipartBody(
+                    listOf(
+                        MultipartField(name = "path", value = remotePath.toByteArray(StandardCharsets.UTF_8)),
+                    ),
+                )
+                val body = multipart.body.toRequestBody(multipart.contentType.toMediaType())
+                val req = Request.Builder()
+                    .url("${norm.baseUrl}/edit")
+                    .header("Content-Length", multipart.contentLength.toString())
+                    .delete(body)
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (res.isSuccessful && !fileExistsOnWled(host, cleanName)) {
+                        deleted = true
+                    } else if (!res.isSuccessful) {
+                        lastErr = IOException("DELETE /edit HTTP ${res.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+
+        // Attempt 3: Fallback query string DELETE /edit?path=/ledmap.json
+        if (!deleted) {
+            try {
                 val req = Request.Builder()
                     .url("${norm.baseUrl}/edit?path=$encodedPath")
                     .delete()
                     .build()
                 client.newCall(req).execute().use { res ->
-                    if (res.isSuccessful) deleted = true
-                    else lastErr = IOException("DELETE /edit?path HTTP ${res.code}")
+                    if (res.isSuccessful && !fileExistsOnWled(host, cleanName)) {
+                        deleted = true
+                    } else if (!res.isSuccessful) {
+                        lastErr = IOException("DELETE /edit?path HTTP ${res.code}")
+                    }
                 }
             } catch (e: Exception) {
                 lastErr = e
             }
+        }
+
+        if (!deleted && !fileExistsOnWled(host, cleanName)) {
+            deleted = true
         }
 
         if (!deleted) {
@@ -606,14 +661,19 @@ class WledClient(
 
     /**
      * Checks /json/cfg and /json to see whether WLED currently reports 2D matrix mode.
+     * Note: WLED 0.16+ returns `matrix: {"mpc": 0, "panels": []}` in 1D mode, so only
+     * treat cfg.hw.led.matrix as 2D when mpc > 0 and panels is non-empty.
      */
     private suspend fun isWledCurrently2d(host: String): Boolean {
         return try {
             val status = getDeviceStatus(host, timeoutMs = 3000L)
             if (status.is2d) return true
             val cfg = fetchJsonElement(host, "/json/cfg", timeoutMs = 3000L).jsonObject
-            val matrix = cfg["hw"]?.jsonObject?.get("led")?.jsonObject?.get("matrix")
-            matrix != null && matrix is JsonObject
+            val matrix = cfg["hw"]?.jsonObject?.get("led")?.jsonObject?.get("matrix") as? JsonObject
+                ?: return false
+            val mpc = matrix["mpc"]?.jsonPrimitive?.intOrNull ?: 0
+            val panels = matrix["panels"] as? JsonArray
+            mpc > 0 && !panels.isNullOrEmpty()
         } catch (_: Exception) {
             false
         }
