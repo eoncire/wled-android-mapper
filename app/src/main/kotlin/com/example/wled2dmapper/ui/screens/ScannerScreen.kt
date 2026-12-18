@@ -27,9 +27,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CenterFocusStrong
@@ -202,14 +203,19 @@ fun ScannerScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+    val scrollState = rememberScrollState()
+
+    // Use a regular scrollable Column (not LazyColumn) so PreviewView is never disposed
+    // when scrolling down to scan settings and back up.
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // 1. Live Camera Viewport + Controls
-        item {
-            SectionCard(
+        SectionCard(
                 title = "Live Camera Scanner",
                 subtitle = if (state.cameraRunning) {
                     "Active (${state.cameraResolution}) · ${if (state.cameraLockStatus.locked) "AE/AF/AWB Locked" else "Auto Exposure"}"
@@ -340,6 +346,7 @@ fun ScannerScreen(
                                 scaleType = PreviewView.ScaleType.FIT_CENTER
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                                 previewViewRef = this
+                                cameraController.attachPreviewView(this)
                             }
                         },
                         update = { pv ->
@@ -544,12 +551,10 @@ fun ScannerScreen(
                         Text("Review Results & Build 2D Matrix (${state.foundLeds.size} found)")
                     }
                 }
-            }
         }
 
         // 2. Target Device & Segment Scope
-        item {
-            SectionCard(
+        SectionCard(
                 title = "Target WLED Controller",
                 subtitle = state.wledStatus?.let { "${it.name} (${it.ip}) · WLED ${it.ver} (${it.arch})" }
                     ?: "No device selected",
@@ -671,12 +676,10 @@ fun ScannerScreen(
                         }
                     }
                 }
-            }
         }
 
         // 3. Pre-Scan Aim & Test Detect Calibration
-        item {
-            SectionCard(
+        SectionCard(
                 title = "Pre-Scan Calibration & Test Detect",
                 subtitle = "Frame your LEDs and verify single-LED differential heatmap detection",
             ) {
@@ -772,12 +775,10 @@ fun ScannerScreen(
                         )
                     }
                 }
-            }
         }
 
         // 4. Scan Parameters
-        item {
-            SectionCard(
+        SectionCard(
                 title = "Scan Parameters",
                 subtitle = "Choose Sequential (1-by-1) or Fast Parallel (Coded) scan mode",
             ) {
@@ -896,7 +897,6 @@ fun ScannerScreen(
                         onCheckedChange = onPeriodicDarkChange,
                     )
                 }
-            }
         }
     }
 }

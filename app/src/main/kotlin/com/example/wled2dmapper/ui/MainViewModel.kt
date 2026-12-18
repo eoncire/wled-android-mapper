@@ -1742,7 +1742,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val res = wledClient.resetToNormal1D(dev.host, deleteAllLedMaps = true, reboot = true)
                 val del = if (res.deletedMaps.isNotEmpty()) "Deleted ${res.deletedMaps.joinToString(", ")}. " else ""
-                val msg = "${del}WLED reset to 1D Strip & rebooted — all LEDs ready!"
+                val msg = if (res.verified1D) {
+                    "${del}WLED verified in 1D Strip mode & rebooted — all LEDs ready!"
+                } else {
+                    "${del}Sent 1D reset, but WLED still reports 2D mode. Check if Settings PIN lock is enabled in WLED."
+                }
                 _uiState.update { it.copy(backupStatusText = msg) }
                 emitToast(msg)
                 refreshSelectedWledStatus(silent = true)

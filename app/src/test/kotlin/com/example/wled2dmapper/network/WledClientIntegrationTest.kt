@@ -270,14 +270,26 @@ class WledClientIntegrationTest {
     @Test
     fun resetsToNormal1DDeletesAllLedMapsAndUnfreezesSeg0() = runTest {
         mockFs["/ledmap2.json"] = """{"map":[0,1]}"""
+        mockMatrixJson = """{"w":9,"h":22}"""
+        receivedStatePosts.clear()
+        received2dPosts.clear()
+
         val res = client.resetToNormal1D(hostPort(), deleteAllLedMaps = true, reboot = false)
 
         assertTrue(res.ok)
+        assertTrue(res.verified1D)
         assertTrue(res.deletedMaps.contains("ledmap.json"))
         assertTrue(res.deletedMaps.contains("ledmap2.json"))
         assertTrue(res.remainingMaps.isEmpty())
         assertEquals("0", received2dPosts[0]["SOMP"])
         assertNull(mockMatrixJson)
+
+        val segs = receivedStatePosts.last()["seg"]!!.jsonArray
+        val seg0 = segs[0].jsonObject
+        assertEquals("0", seg0["startY"]!!.jsonPrimitive.content)
+        assertEquals("1", seg0["stopY"]!!.jsonPrimitive.content)
+        assertEquals("170", seg0["stop"]!!.jsonPrimitive.content)
+        assertEquals("false", seg0["frz"]!!.jsonPrimitive.content)
     }
 
     @Test

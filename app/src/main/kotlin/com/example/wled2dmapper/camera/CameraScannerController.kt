@@ -47,6 +47,7 @@ class CameraScannerController(private val appContext: Context) {
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
+    private var previewUseCase: Preview? = null
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val frameCounter = AtomicLong(0L)
     private val latestFrame = AtomicReference<SequencedFrame?>(null)
@@ -93,6 +94,7 @@ class CameraScannerController(private val appContext: Context) {
                         .setResolutionSelector(resolutionSelector)
                         .build()
                         .also { it.surfaceProvider = previewView.surfaceProvider }
+                    previewUseCase = preview
 
                     val analysis = ImageAnalysis.Builder()
                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
@@ -165,8 +167,19 @@ class CameraScannerController(private val appContext: Context) {
         }
     }
 
+    /**
+     * Re-attaches an active CameraX Preview use case to a recreated PreviewView
+     * (e.g., when returning from another tab while the camera is still running).
+     */
+    fun attachPreviewView(previewView: PreviewView) {
+        if (_isRunning.value) {
+            previewUseCase?.surfaceProvider = previewView.surfaceProvider
+        }
+    }
+
     fun stopCamera() {
         runCatching { cameraProvider?.unbindAll() }
+        previewUseCase = null
         boundCamera = null
         _isRunning.value = false
         _lockStatus.value = CameraLockStatus(locked = false)

@@ -605,6 +605,44 @@ class WledClient(
     }
 
     /**
+     * Checks /json/cfg and /json to see whether WLED currently reports 2D matrix mode.
+     */
+    private suspend fun isWledCurrently2d(host: String): Boolean {
+        return try {
+            val status = getDeviceStatus(host, timeoutMs = 3000L)
+            if (status.is2d) return true
+            val cfg = fetchJsonElement(host, "/json/cfg", timeoutMs = 3000L).jsonObject
+            val matrix = cfg["hw"]?.jsonObject?.get("led")?.jsonObject?.get("matrix")
+            matrix != null && matrix is JsonObject
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Waits for WLED 0.15.x main loop to flush `doSerializeConfig` to LittleFS (/cfg.json)
+     * before triggering a reboot. Works around a firmware race in wled.cpp where
+     * `if (doReboot && (!doInitBusses || !doSerializeConfig)) reset();` can reboot before
+     * /settings/2D changes are written to flash if {"rb":true} arrives immediately.
+     */
+    private suspend fun waitFor2dConfigFlush(host: String, expected2d: Boolean) {
+        for (attempt in 0 until 4) {
+            delay(450L)
+            val currently2d = isWledCurrently2d(host)
+            if (currently2d == expected2d) {
+                // Extra settle time so LittleFS cfg.json write completes cleanly before reboot
+                delay(550L)
+                return
+            }
+            if (attempt == 1 && !expected2d) {
+                // Retry SOMP=0 once in case ESP32 was busy during first POST
+                runCatching { configure2dMatrix(host, enabled = false) }
+            }
+        }
+        delay(600L)
+    }
+
+    /**
      * Uploads ledmap*.json, configures WLED 2D Matrix (SOMP=1), reboots, activates slot, and unfreezes Segment 0.
      */
     suspend fun deployLedMapAndConfigure(
@@ -636,9 +674,12 @@ class WledClient(
         val match = UPLOAD_NAME_REGEX.find(cleanName)
         val slot = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
-        // 4. Reboot cleanly if requested
+        // 4. Wait for cfg.json flash flush before rebooting (avoids WLED 0.15.x doSerializeConfig race)
         var onlineStatus: WledStatus? = null
         if (reboot) {
+            if (matrixConfigured) {
+                waitFor2dConfigFlush(host, expected2d = true)
+            }
             onlineStatus = rebootAndWait(host, timeoutMs = 20_000L)
         }
 
@@ -727,6 +768,8 @@ class WledClient(
 
         var status: WledStatus? = null
         if (reboot) {
+            // Wait until WLED's main loop flushes SOMP=0 to cfg.json on flash BEFORE sending {"rb":true}
+            waitFor2dConfigFlush(host, expected2d = false)
             status = rebootAndWait(host, timeoutMs = 20_000L)
         }
 
@@ -745,10 +788,24 @@ class WledClient(
                                 put("id", 0)
                                 put("start", 0)
                                 put("stop", curStatus.ledCount)
+                                put("startY", 0)
+                                put("stopY", 1)
                                 put("on", true)
                                 put("frz", false)
                             },
                         )
+                        // Disable any leftover extra 2D segments so Seg 0 owns the full 1D strip
+                        for (seg in curStatus.segments) {
+                            if (seg.id != 0) {
+                                add(
+                                    buildJsonObject {
+                                        put("id", seg.id)
+                                        put("stop", 0)
+                                        put("on", false)
+                                    },
+                                )
+                            }
+                        }
                     },
                 )
             }
@@ -759,12 +816,14 @@ class WledClient(
         }
 
         val remainingMaps = listLedMaps(host)
+        val verified1D = status?.is2d == false
         return Reset1DResult(
             ok = true,
             deletedMaps = deletedMaps,
             deleteErrors = deleteErrors,
             remainingMaps = remainingMaps,
             rebooted = reboot,
+            verified1D = verified1D,
             status = status?.copy(existingLedMaps = remainingMaps),
         )
     }
@@ -870,8 +929,11 @@ class WledClient(
             presetsRestored = true
         }
 
-        // 6. Reboot cleanly
-        val rebootStatus = if (reboot) rebootAndWait(host, timeoutMs = 20_000L) else null
+        // 6. Wait for cfg.json flush to flash, then reboot cleanly
+        val rebootStatus = if (reboot) {
+            waitFor2dConfigFlush(host, expected2d = was2d)
+            rebootAndWait(host, timeoutMs = 20_000L)
+        } else null
 
         // 7. Restore original live state with all segments unfrozen
         if (backup.state != null) {

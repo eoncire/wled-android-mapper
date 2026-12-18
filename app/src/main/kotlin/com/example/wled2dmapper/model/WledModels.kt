@@ -271,6 +271,7 @@ data class Reset1DResult(
     val deleteErrors: List<String>,
     val remainingMaps: List<String>,
     val rebooted: Boolean,
+    val verified1D: Boolean,
     val status: WledStatus?,
 )
 
