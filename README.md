@@ -32,6 +32,10 @@ Native standalone Android app (**Kotlin + Jetpack Compose + Material 3 + CameraX
 - **Safe Revert** restores ledmaps, 1D/2D matrix config, and non-network settings without ever touching Wi-Fi credentials (`nw` / `ap` / `wifi`).
 - One-click **Clear LED Map & Reset to 1D** (`DELETE /edit` + `SOMP=0` + reboot + unfreeze Segment 0) to unstick devices for re-scanning.
 
+## Download APK
+
+Every push to `main` automatically runs all unit tests, builds the Android APK via GitHub Actions, and publishes it to [**GitHub Releases**](https://github.com/eoncire/wled-android-mapper/releases/latest).
+
 ## Build & Test
 
 Requires Android SDK (API 36) and JDK 17+:
