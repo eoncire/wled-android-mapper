@@ -35,10 +35,10 @@ Wrapping LED strings around irregular objects like Christmas trees makes standar
 ## 🎬 App Walkthrough
 
 <p align="center">
-  <img src="images/walkthrough.gif" alt="WLED 2D Mapper Android end-to-end walkthrough (2x speed)" width="300">
+  <img src="images/walkthrough.gif" alt="WLED 2D Mapper Android end-to-end walkthrough" width="300">
 </p>
 
-*Full end-to-end demo (2× speed) recorded directly on Android:*
+*Full real-time end-to-end demo recorded directly on Android:*
 
 1. **Discover & Select Controller** — Scan the local network to find WLED controllers on your LAN and add the target controller to your active working list.
 2. **Reset to 1D (with Optional Backup)** — On the **Scanner** tab, the controller is detected as already configured in 2D matrix mode. Tap **Reset to 1D** to clear the existing map and switch back to 1D strip mode (with full settings backups available anytime to easily revert).
