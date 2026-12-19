@@ -866,7 +866,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (abortScanRequested) break
 
                             val live = _uiState.value
-                            val settleMs = live.settleMs.toLong()
+                            // Compensate for WS2811 shift-out time on long strips (~30us/LED + frame boundary)
+                            val ws2811PadMs = (scope.totalLeds / 20).toLong().coerceIn(0L, 100L)
+                            val settleMs = live.settleMs.toLong() + ws2811PadMs
                             val liveBri = live.brightness
                             val colorRgb = live.scanColor.rgb
                             val planeLabel = if (pair.isParity) "Parity" else "Bit ${pair.bitIndex + 1}/${batch.indexBits}"

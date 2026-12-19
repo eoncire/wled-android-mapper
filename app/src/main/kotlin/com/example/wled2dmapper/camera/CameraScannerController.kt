@@ -146,7 +146,7 @@ class CameraScannerController(private val appContext: Context) {
                 pixelStride = yPlane.pixelStride,
                 rotationDegrees = rotation,
                 mirrorHorizontal = mirror,
-                maxDim = 480,
+                maxDim = 640,
             )
 
             val seq = frameCounter.incrementAndGet()

@@ -66,26 +66,87 @@ class ParallelCodedScannerTest {
     }
 
     @Test
-    fun buildsBalancedFourBatchPlanWithLogarithmicFrameCount() {
-        val targets = (0 until 300).map { LedScanTarget(it, it) }
-        val plan = ParallelCodedScanner.buildPlan(targets)
+    fun buildsAdaptiveBalancedBatchesKeepingSimultaneousLedsLow() {
+        // 80-LED tree -> 4 batches (≤ 10 lit at once)
+        val smallPlan = ParallelCodedScanner.buildPlan((0 until 80).map { LedScanTarget(it, it) })
+        assertEquals(4, smallPlan.batches.size)
+        assertEquals(48, smallPlan.totalFrames)
 
-        assertEquals(4, plan.batches.size)
-        // 75 LEDs/batch -> 7 index bits + 1 parity = 8 pairs = 16 frames/batch -> 64 total frames (vs 300 sequential!)
-        assertEquals(64, plan.totalFrames)
-        assertEquals(64, ParallelCodedScanner.estimateFrameCount(300))
+        // 300-LED tree -> 8 batches (≤ 19 lit at once)
+        val medPlan = ParallelCodedScanner.buildPlan((0 until 300).map { LedScanTarget(it, it) })
+        assertEquals(8, medPlan.batches.size)
+        assertEquals(112, medPlan.totalFrames)
+        assertEquals(112, ParallelCodedScanner.estimateFrameCount(300))
 
-        // Verify adjacent LEDs are never in the same batch
-        for (batch in plan.batches) {
+        // 765-LED tree -> 16 batches (≤ 24 lit at once, 3.4x fewer frames than sequential!)
+        val bigTargets = (0 until 765).map { LedScanTarget(it, it) }
+        val bigPlan = ParallelCodedScanner.buildPlan(bigTargets)
+        assertEquals(16, bigPlan.batches.size)
+        assertEquals(224, bigPlan.totalFrames)
+        assertEquals(224, ParallelCodedScanner.estimateFrameCount(765))
+
+        // Verify adjacent LEDs are widely separated and MSB planes are balanced
+        for (batch in bigPlan.batches) {
             val indices = batch.targets.map { it.physicalIndex }
             for (i in 1 until indices.size) {
-                assertTrue("Adjacent LEDs must be in different batches", indices[i] - indices[i - 1] >= 4)
+                assertTrue("Same-batch LEDs must be 16 apart", indices[i] - indices[i - 1] >= 16)
             }
-            // Check MSB index bit-plane balance is near 50/50 thanks to centered codeOffset
             val msb = batch.pairs[batch.indexBits - 1]
             val diff = abs(msb.positiveTargets.size - msb.negativeTargets.size)
             assertTrue("MSB plane should be balanced, diff was $diff", diff <= 2)
+            assertTrue("Peak simultaneous LEDs should stay <= 28", msb.positiveTargets.size <= 28)
         }
+    }
+
+    @Test
+    fun decodesDense765LedTreeWithSmallDistantPixels() {
+        val w = 360
+        val h = 640
+        // Simulate a 765-LED tree where ~60% (459) are visible on the front face with small sigma=1.35px dots
+        val simLeds = (0 until 765).map { i ->
+            val t = i / 764.0
+            val y = 30.0 + t * 580.0
+            val halfW = 16.0 + t * 145.0
+            // Spiral wrap around cone: front half visible, back half occluded
+            val angle = i * 0.43
+            val front = kotlin.math.cos(angle) > -0.2
+            val x = 180.0 + kotlin.math.sin(angle) * halfW
+            SimLed(
+                target = LedScanTarget(i, i),
+                visible = front,
+                x = x,
+                y = y,
+                amp = 170.0,
+                sigma = 1.35,
+            )
+        }
+
+        val plan = ParallelCodedScanner.buildPlan(simLeds.map { it.target })
+        var foundVisible = 0
+        var totalVisible = 0
+        var falsePositives = 0
+
+        for (batch in plan.batches) {
+            val pairFrames = batch.pairs.map { pair ->
+                val pos = renderFrame(w, h, pair.positiveTargets.map { it.physicalIndex }.toSet(), simLeds, ambientBase = 24.0)
+                val neg = renderFrame(w, h, pair.negativeTargets.map { it.physicalIndex }.toSet(), simLeds, ambientBase = 24.0)
+                pos to neg
+            }
+            val recs = ParallelCodedScanner.decodeBatch(batch, pairFrames, w, h, threshold = 35f)
+            for (rec in recs) {
+                val sim = simLeds[rec.physicalIndex]
+                if (sim.visible) {
+                    totalVisible += 1
+                    if (rec.found) foundVisible += 1
+                } else if (rec.found) {
+                    falsePositives += 1
+                }
+            }
+        }
+
+        val recall = foundVisible.toDouble() / totalVisible.toDouble()
+        assertTrue("Expected >90% recall on dense 765-LED tree, got ${(recall * 100).toInt()}% ($foundVisible/$totalVisible)", recall > 0.90)
+        assertEquals("Should have zero false positives on hidden LEDs", 0, falsePositives)
     }
 
     @Test

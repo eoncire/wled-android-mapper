@@ -46,18 +46,26 @@ object ParallelCodedScanner {
         val totalFrames: Int,
     )
 
+    /**
+     * Scales batch count dynamically with total LED count so peak simultaneous lit LEDs
+     * stays around ~20–32 LEDs (preventing dense canopy bloom, camera saturation, and
+     * neighbor overlap on large 300–1000+ LED trees while keeping small trees ultra-fast).
+     */
     fun chooseBatchCount(ledCount: Int): Int = when {
         ledCount <= 8 -> 1
         ledCount <= 24 -> 2
-        else -> 4
+        ledCount <= 140 -> 4
+        ledCount <= 320 -> 8
+        ledCount <= 640 -> 12
+        else -> 16
     }
 
     /**
-     * Builds the complete 4-batch differential bit-plane + parity capture schedule.
+     * Builds the complete multi-batch differential bit-plane + parity capture schedule.
      */
-    fun buildPlan(targets: List<LedScanTarget>, maxBatches: Int = 4): ScanPlan {
+    fun buildPlan(targets: List<LedScanTarget>, maxBatches: Int = 16): ScanPlan {
         if (targets.isEmpty()) return ScanPlan(emptyList(), 0)
-        val batchCount = min(maxBatches.coerceIn(1, 4), chooseBatchCount(targets.size))
+        val batchCount = min(maxBatches.coerceIn(1, 16), chooseBatchCount(targets.size))
         val buckets = List(batchCount) { mutableListOf<LedScanTarget>() }
         targets.forEachIndexed { idx, target ->
             buckets[idx % batchCount].add(target)
@@ -191,7 +199,9 @@ object ParallelCodedScanner {
             }
         }
 
-        // 1. Compute 3x3 box-smoothed signed differential map for each bit-plane
+        // 1. Compute 3x3 center-weighted Gaussian-like smoothed signed differential map for each bit-plane.
+        // Center-weighted [1,2,1; 2,4,2; 1,2,1]/16 preserves small 2px LEDs on large/distant trees
+        // much better than a flat box blur while still suppressing 1px sensor noise spikes.
         val smoothedPlanes = Array(numPlanes) { FloatArray(count) }
         val rawDiff = FloatArray(count)
 
@@ -210,15 +220,16 @@ object ParallelCodedScanner {
                 val r1 = y * width
                 val r2 = (y + 1) * width
                 for (x in minX..maxX) {
-                    val sum = rawDiff[r0 + x - 1] + rawDiff[r0 + x] + rawDiff[r0 + x + 1] +
-                        rawDiff[r1 + x - 1] + rawDiff[r1 + x] + rawDiff[r1 + x + 1] +
-                        rawDiff[r2 + x - 1] + rawDiff[r2 + x] + rawDiff[r2 + x + 1]
-                    out[r1 + x] = sum / 9f
+                    val sum = rawDiff[r0 + x - 1] + 2f * rawDiff[r0 + x] + rawDiff[r0 + x + 1] +
+                        2f * rawDiff[r1 + x - 1] + 4f * rawDiff[r1 + x] + 2f * rawDiff[r1 + x + 1] +
+                        rawDiff[r2 + x - 1] + 2f * rawDiff[r2 + x] + rawDiff[r2 + x + 1]
+                    out[r1 + x] = sum / 16f
                 }
             }
         }
 
-        // 2. Estimate global background noise floor across ROI using median/low-percentile samples
+        // 2. Estimate global background noise floor across ROI using lower 50% of samples
+        // (avoids glowing tree branches/halos inflating the noise floor on dense trees).
         val stepX = max(2, (maxX - minX) / 36)
         val stepY = max(2, (maxY - minY) / 36)
         val bgSamples = ArrayList<Float>(1600)
@@ -238,8 +249,7 @@ object ParallelCodedScanner {
             sy += stepY
         }
         bgSamples.sort()
-        // Use lower 75% of sampled pixels (excluding lit LED blobs) to estimate noise floor
-        val bgLimit = max(1, (bgSamples.size * 0.75f).toInt())
+        val bgLimit = max(1, (bgSamples.size * 0.50f).toInt())
         var bgSum = 0.0
         var bgSqSum = 0.0
         for (i in 0 until bgLimit) {
@@ -252,7 +262,7 @@ object ParallelCodedScanner {
         val effectiveNoise = max(1.5, bgMean + bgStd)
 
         // 3. Decode every valid pixel in ROI to its batch-local LED index
-        val bitMarginThreshold = max(8f, threshold * 0.42f)
+        val bitMarginThreshold = max(5f, threshold * 0.22f)
         val meanSignalFloor = max(10f, threshold * 0.55f)
         val perLedPixels = Array(batch.targets.size) { mutableListOf<DecodedPixel>() }
         val perLedBestSignal = FloatArray(batch.targets.size)

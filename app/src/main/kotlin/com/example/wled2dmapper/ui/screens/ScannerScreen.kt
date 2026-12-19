@@ -799,12 +799,13 @@ fun ScannerScreen(
                 val scopeCount = scope?.segLen ?: 0
                 val modeDetailText = if (state.scanMode == ScanMode.FAST_PARALLEL) {
                     val estFrames = ParallelCodedScanner.estimateFrameCount(scopeCount)
+                    val batches = ParallelCodedScanner.chooseBatchCount(scopeCount)
                     val speedup = if (scopeCount > 0 && estFrames > 0) {
                         val ratio = scopeCount.toFloat() / estFrames.toFloat()
                         " (~%.1fx fewer frames)".format(ratio)
                     } else ""
-                    val countPart = if (scopeCount > 0) "$estFrames frames for $scopeCount LEDs$speedup. " else ""
-                    "${countPart}4-batch coded differential bit-planes + parity (inspired by ChaosDisplay). Best over DDP; Re-scan Unfound automatically uses 1-by-1."
+                    val countPart = if (scopeCount > 0) "$estFrames frames across $batches batches for $scopeCount LEDs$speedup. " else ""
+                    "${countPart}Adaptive coded differential bit-planes + parity (inspired by ChaosDisplay). Best over DDP; Re-scan Unfound automatically uses 1-by-1."
                 } else {
                     val countPart = if (scopeCount > 0) "$scopeCount frames for $scopeCount LEDs. " else ""
                     "${countPart}Flashes 1 LED at a time for maximum isolation and zero optical crosstalk."

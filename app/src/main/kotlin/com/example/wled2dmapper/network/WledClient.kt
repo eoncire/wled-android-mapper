@@ -1048,31 +1048,37 @@ class WledClient(
 
         val totalBytes = rgbBytes.size
         val maxChunkBytes = DDP_MAX_LEDS_PER_PACKET * 3
+        // For multi-packet strips (>480 LEDs), send twice with a short gap so a single dropped
+        // Wi-Fi UDP packet never corrupts an entire bit-plane for upper LED indices.
+        val repeats = if (totalBytes > maxChunkBytes) 2 else 1
 
         DatagramSocket().use { socket ->
-            var offset = 0
-            while (offset < totalBytes) {
-                val end = min(offset + maxChunkBytes, totalBytes)
-                val chunkLen = end - offset
-                val isLast = end >= totalBytes
+            repeat(repeats) { pass ->
+                if (pass > 0) delay(12L)
+                var offset = 0
+                while (offset < totalBytes) {
+                    val end = min(offset + maxChunkBytes, totalBytes)
+                    val chunkLen = end - offset
+                    val isLast = end >= totalBytes
 
-                val packetBytes = ByteArray(10 + chunkLen)
-                packetBytes[0] = (0x40 or if (isLast) 0x01 else 0x00).toByte() // Version 1 + PUSH
-                packetBytes[1] = 0x00
-                packetBytes[2] = 0x01 // RGB 8-bit
-                packetBytes[3] = 0x01 // Output ID
-                packetBytes[4] = ((offset ushr 24) and 0xFF).toByte()
-                packetBytes[5] = ((offset ushr 16) and 0xFF).toByte()
-                packetBytes[6] = ((offset ushr 8) and 0xFF).toByte()
-                packetBytes[7] = (offset and 0xFF).toByte()
-                packetBytes[8] = ((chunkLen ushr 8) and 0xFF).toByte()
-                packetBytes[9] = (chunkLen and 0xFF).toByte()
+                    val packetBytes = ByteArray(10 + chunkLen)
+                    packetBytes[0] = (0x40 or if (isLast) 0x01 else 0x00).toByte() // Version 1 + PUSH
+                    packetBytes[1] = 0x00
+                    packetBytes[2] = 0x01 // RGB 8-bit
+                    packetBytes[3] = 0x01 // Output ID
+                    packetBytes[4] = ((offset ushr 24) and 0xFF).toByte()
+                    packetBytes[5] = ((offset ushr 16) and 0xFF).toByte()
+                    packetBytes[6] = ((offset ushr 8) and 0xFF).toByte()
+                    packetBytes[7] = (offset and 0xFF).toByte()
+                    packetBytes[8] = ((chunkLen ushr 8) and 0xFF).toByte()
+                    packetBytes[9] = (chunkLen and 0xFF).toByte()
 
-                System.arraycopy(rgbBytes, offset, packetBytes, 10, chunkLen)
-                val packet = DatagramPacket(packetBytes, packetBytes.size, address, DDP_PORT)
-                socket.send(packet)
+                    System.arraycopy(rgbBytes, offset, packetBytes, 10, chunkLen)
+                    val packet = DatagramPacket(packetBytes, packetBytes.size, address, DDP_PORT)
+                    socket.send(packet)
 
-                offset = end
+                    offset = end
+                }
             }
         }
     }
