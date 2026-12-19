@@ -18,7 +18,7 @@ Map addressable LEDs wrapped around a Christmas tree, bush, garland, or any irre
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![WLED](https://img.shields.io/badge/WLED-0.14%20%E2%80%93%200.16%2B-FF6600?style=flat-square)](https://kno.wled.ge/)
 
-[Download APK](#-download--install) • [Scan Modes](#-two-scan-modes) • [Features](#-features) • [Quick Start](#-quick-start) • [Safety & Backups](#%EF%B8%8F-safety--backups) • [Build & Test](#%EF%B8%8F-build--test)
+[Walkthrough](#-app-walkthrough) • [Download APK](#-download--install) • [Scan Modes](#-two-scan-modes) • [Features](#-features) • [Quick Start](#-quick-start) • [Safety & Backups](#%EF%B8%8F-safety--backups) • [Build & Test](#%EF%B8%8F-build--test)
 
 </div>
 
@@ -29,6 +29,22 @@ Map addressable LEDs wrapped around a Christmas tree, bush, garland, or any irre
 Wrapping LED strings around irregular objects like Christmas trees makes standard 2D matrix effects look scrambled. **WLED 2D Mapper** turns your Android phone into a self-contained optical LED scanner — flashing coded or sequential patterns while CameraX records every visible LED's exact 2D position, building an aspect-preserving `ledmap.json`, and deploying it straight to your WLED controller over Wi-Fi.
 
 > Looking for the desktop / browser version? Check out the companion project **[eoncire/WLED-Mapper](https://github.com/eoncire/WLED-Mapper)**.
+
+---
+
+## 🎬 App Walkthrough
+
+<p align="center">
+  <img src="images/walkthrough.gif" alt="WLED 2D Mapper Android end-to-end walkthrough (2x speed)" width="300">
+</p>
+
+*Full end-to-end demo (2× speed) recorded directly on Android:*
+
+1. **Discover & Select Controller** — Scan the local network to find WLED controllers on your LAN and add the target controller to your active working list.
+2. **Reset to 1D (with Optional Backup)** — On the **Scanner** tab, the controller is detected as already configured in 2D matrix mode. Tap **Reset to 1D** to clear the existing map and switch back to 1D strip mode (with full settings backups available anytime to easily revert).
+3. **Verify Live Camera & LEDs** — In the live camera preview, confirm the controller is back in 1D mode and toggle **All On / All Off** to verify framing across every physical LED.
+4. **Fast Parallel Scan** — Select **Fast Parallel (Coded)** and scan the entire tree in just a few seconds while detected LED positions populate live on screen.
+5. **Review, Test & Deploy** — Open the **Review & 2D** tab to run a live 2D wave test pattern, illuminate all found or unfound LEDs, selectively re-scan specific LEDs, and push `ledmap.json` + 2D matrix settings directly to the controller so 2D effects run immediately.
 
 ---
 
