@@ -1,6 +1,16 @@
+<div align="center">
+
 # WLED 2D Mapper (Android)
 
+<p align="center">
+  <img src="https://github.com/eoncire/WLED-Mapper/raw/main/images/tree1.gif" alt="2D Wave Effect on Mapped LED Tree" height="400">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="https://github.com/eoncire/WLED-Mapper/raw/main/images/tree2.gif" alt="2D Plasma Effect on Mapped LED Tree" height="400">
+</p>
+
 Native standalone Android app (**Kotlin + Jetpack Compose + Material 3 + CameraX**) to visually map irregular 3D/2D addressable LED layouts (Christmas trees, bushes, garlands, props) into a ready-to-use WLED 2D `ledmap.json` matrix directly from your phone.
+
+</div>
 
 ## Features
 
